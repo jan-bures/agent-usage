@@ -1,27 +1,28 @@
 # Agent Usage
 
-Python 3.11+ standard library only. `agent-usage` reports locally observed subscription limits; `agent-usage --json` is for agents. No network calls, credentials, account identifiers, or conversation text are returned or persisted.
+Python 3.11+, standard library only. Run `agent-usage` for text or `agent-usage --json` for agents. It queries the installed CLIs directly, with their existing login; it never reads credentials or makes direct HTTP requests.
 
-## Sources and limits
+## Sources
 
-Verified on Windows with Codex CLI 0.169.0 and Claude Code 2.1.325. Neither top-level help exposes a standalone usage command. Codex writes `event_msg` / `token_count` / `rate_limits` snapshots in `~/.codex/sessions/**/rollout-*.jsonl`. We inspect the 40 most recently modified rollouts, select the newest observation per window length, and only accept the default/codex bucket. Model-specific buckets are excluded. No account matching is attempted: after switching accounts, old snapshots may describe the previous subscription. Missing windows are unknown, not unlimited. This machine currently exposes only the weekly window.
+Verified with Claude Code 2.1.325 and Codex 0.169.0 on Windows:
 
-Claude project transcripts contain `quotaLimits` rejections with reset times, but these do not establish a percentage. Claude therefore reports unknown. Recent transcript schemas and the absence of local debug/log directories were checked; this is not a claim that every Claude version lacks a source. No authenticated usage endpoint was called. Token counts and per-request costs are not subscription percentages.
+- Claude: `claude -p --no-session-persistence /usage` returns percentages and reset dates in plain text, including weekly all-model and Fable windows. This works without a terminal. The parser accepts verified window labels and fails closed on changed formats. The CLI fetches usage using its own login. No model prompt is required.
+- Codex: `codex app-server --stdio` accepts `initialize`, `initialized`, then `account/rateLimits/read`. This structured CLI interface supplies the limit percentages/reset times needed from interactive `/status`, without scraping its account details. The installed CLI generated the schema used to verify this request. We select only percentage/window/reset fields, and discard account metadata and credits. No model turn or agent session is started.
 
-Snapshots older than 15 minutes or past reset are unknown. Pace uses the earliest compatible observation within the preceding hour, at least 60 seconds apart, with the same reset and nondecreasing usage. It extrapolates that observed percentage slope from the latest observation. Rounded percentages and bursty parallel agents make this approximate. A zero slope means lasts until reset at that observed rate. Insufficient history means unknown. Run the CLI again before scheduling; it does not throttle agents itself.
+The original implementation overlooked interactive commands after inspecting only top-level help. Its local-log reader remains in the source for fixture tests, but normal execution now queries the CLIs. Missing or failed CLI results remain unknown. Raw CLI output and errors are never logged or persisted. Claude calls time out after 90 seconds; Codex after 30 seconds plus bounded process cleanup. Calls run concurrently. The CLI itself may maintain normal internal state; this tool does not edit its configuration.
 
-Malformed complete JSONL records and changed required snapshot fields fail closed with a sanitized reason. An incomplete final line is ignored while the CLI appends. Historical files outside the 40-file bound are not validated.
+Percentages, reset times, and observation times only are cached in this checkout at `cache/observations.json`. Pace uses observations for the same provider, named window, and reset spanning 60 seconds to one hour. It extrapolates the percentage slope; rounded values and bursty parallel usage make this approximate. The first observation reports unknown pace. No subscription duration is used to invent an elapsed-window rate. Account switches cannot be detected without identifiers: clear this cache after switching subscriptions. Concurrent writers may lose an observation; replacements are atomic so readers see complete JSON.
+
+Reset dates without a year use the next matching date. IANA timezone data is used when present. On Windows without it, Europe/Prague is accepted only when the configured Windows timezone is Central Europe Standard Time; date-specific local DST conversion is then used. Unsupported timezones fail closed.
 
 ## Global installation
 
-From this checkout: `python agent_usage.py install`. The installer creates CMD and Bash launchers in the existing user PATH directory `~/.local/bin`, and a discoverable `agent-usage` skill in both `~/.claude/skills` and `~/.codex/skills`. No MCP daemon or dependencies are needed. Restart existing sessions to discover new skills. Any agent with shell access can immediately run `agent-usage --json`, from any project. Invoke the skill explicitly when planning usage. Shell permission policies still apply.
+`python agent_usage.py install` creates CMD and Bash launchers in the existing user PATH directory `~/.local/bin`, and a discoverable `agent-usage` skill in both `~/.claude/skills` and `~/.codex/skills`. Existing sessions may need restarting to discover skills; shell access can run the command immediately from any project. Shell permission policies apply. Keep this checkout in place.
 
-The installer refuses existing target files. `backups/absent-files.json` records their prior absence, and `installation.json` records generated content. These stay inside this checkout and are ignored by git. No existing user config is edited or copied. Keep this checkout in place because the launcher points here.
+No existing user config is edited. The installer refuses existing files and records their prior absence in `backups/absent-files.json`. `installation.json` records generated contents. Both stay inside the project and are ignored by git. `agent-usage uninstall` removes generated files after checking they are unchanged.
 
-`agent-usage uninstall` removes generated files after checking that they are unchanged. Installation/uninstallation/reinstallation was exercised. Existing user settings and PATH are untouched.
+Both a Claude Code session (Bash) and a Codex session (PowerShell) successfully invoked the global launcher during initial integration. The corrected data sources were also exercised directly. No GitHub repository or remote is required.
 
-## Tests
+## Validation
 
-`python -m unittest -v` uses temporary synthetic JSONL fixtures: pace, zero slope, stale data, reset changes, invalid values, and absent records.
-
-Live verification: a fresh Claude Code print session invoked the Bash launcher successfully; a Codex exec session invoked the PowerShell launcher successfully. The initial Codex read-only process launch was denied by Windows; a subsequent permitted execution succeeded. No persistent sandbox setting was changed.
+`python -m unittest -v` uses synthetic fixtures covering local snapshots, CLI usage parsing, private-field exclusion, invalid fields, missing resets, and changed formats.

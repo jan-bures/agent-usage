@@ -65,7 +65,7 @@ def render(data):
     for p in data:
         lines.append(p['provider']+': '+p['status']+(' - '+p['reason'] if 'reason' in p else ''))
         for w in p['windows']:
-            prefix='  '+str(w['window_minutes'])+' min: '
+            prefix='  '+w.get('window',str(w['window_minutes'])+' min')+': '
             if w['status']=='unknown': lines.append(prefix+'unknown - '+w['reason']); continue
             lines.append(prefix+str(w['used_percent'])+'% used; reset '+w['reset_local']+' (in '+str(dt.timedelta(seconds=w['remaining_seconds']))+'); pace '+w['pace']+('; exhaustion '+w['estimated_exhaustion_local'] if w.get('estimated_exhaustion_local') else '')+('; '+w['pace_reason'] if w.get('pace_reason') else '')+'; observed '+w['observed_at'])
     return '\n'.join(lines)
@@ -74,5 +74,6 @@ def main():
     if a.command:
         from install import manage
         manage(a.command); return
-    data=collect(pathlib.Path.home()); print(json.dumps(data,indent=2) if a.json else render(data))
+    from cli_sources import live_usage
+    data=live_usage(pathlib.Path.home()); print(json.dumps(data,indent=2) if a.json else render(data))
 if __name__=='__main__': main()
