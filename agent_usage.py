@@ -1,5 +1,6 @@
 """Read-only local subscription snapshots. No network or credential access."""
 import argparse, datetime as dt, json, math, os, pathlib, sys
+if __name__=='__main__': sys.modules['agent_usage']=sys.modules[__name__]
 UTC=dt.timezone.utc
 class FormatError(ValueError): pass
 def number(v):
@@ -70,10 +71,30 @@ def render(data):
             lines.append(prefix+str(w['used_percent'])+'% used; reset '+w['reset_local']+' (in '+str(dt.timedelta(seconds=w['remaining_seconds']))+'); pace '+w['pace']+('; exhaustion '+w['estimated_exhaustion_local'] if w.get('estimated_exhaustion_local') else '')+('; '+w['pace_reason'] if w.get('pace_reason') else '')+'; observed '+w['observed_at'])
     return '\n'.join(lines)
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--json',action='store_true'); p.add_argument('command',nargs='?',choices=['install','uninstall']); a=p.parse_args()
-    if a.command:
+    p=argparse.ArgumentParser(description='Subscription usage and explicit banked reset redemption')
+    p.add_argument('--json',action='store_true')
+    p.add_argument('command',nargs='?',choices=['install','uninstall','resets','reset'])
+    p.add_argument('provider',nargs='?',choices=['claude','codex'])
+    p.add_argument('--kind',choices=['weekly','fable','full'])
+    p.add_argument('--execute',action='store_true',help='spend a reset; otherwise preview only')
+    p.add_argument('--request-id',help='unique UUID for a redemption attempt')
+    a=p.parse_args()
+    if a.command in ('install','uninstall'):
         from install import manage
         manage(a.command); return
+    if a.command in ('resets','reset'):
+        if not a.provider: p.error('a provider is required')
+        if a.command=='reset' and not a.kind: p.error('--kind weekly, fable, or full is required')
+        if a.command=='resets' and (a.execute or a.kind or a.request_id): p.error('resets only lists inventory')
+        from resets import inventory,redeem
+        try:
+            data=inventory(a.provider) if a.command=='resets' else redeem(a.provider,a.kind,a.execute,a.request_id)
+        except (FormatError,OSError) as e:
+            data=dict(provider=a.provider,outcome='error',reason=str(e) if isinstance(e,FormatError) else 'local reset state could not be read or written; inspect usage before retrying')
+        print(json.dumps(data,indent=2) if a.json else '\n'.join(k+': '+(json.dumps(v) if isinstance(v,(list,dict)) else str(v)) for k,v in data.items()))
+        if data.get('outcome') in ('error','unknown'): raise SystemExit(1)
+        return
+    if a.provider or a.kind or a.execute or a.request_id: p.error('reset flags require the reset command')
     from cli_sources import live_usage
     data=live_usage(pathlib.Path.home()); print(json.dumps(data,indent=2) if a.json else render(data))
 if __name__=='__main__': main()

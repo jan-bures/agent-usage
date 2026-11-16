@@ -65,9 +65,9 @@ def parse_codex(result,now):
         except KeyError: raise FormatError('Codex required field missing') from None
     if not windows: raise FormatError('Codex returned no limit windows')
     return dict(provider='codex',status='known',source='codex app-server account/rateLimits/read',windows=windows)
-def codex_usage(timeout=30):
+def codex_rpc(method,params,timeout=30):
     exe=shutil.which('codex.cmd') or shutil.which('codex')
-    if not exe: return unknown('codex','Codex CLI not found')
+    if not exe: raise FormatError('Codex CLI not found')
     p=None
     try:
         p=subprocess.Popen([exe,'app-server','--stdio'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf-8')
@@ -82,16 +82,17 @@ def codex_usage(timeout=30):
         send(dict(id=1,method='initialize',params=dict(clientInfo=dict(name='agent_usage',version='0.2'))))
         deadline=time.monotonic()+timeout
         while True:
+            if time.monotonic()>=deadline: raise queue.Empty()
             d=q.get(timeout=max(.01,deadline-time.monotonic()))
             if not isinstance(d,dict): raise FormatError('Codex protocol changed')
             if d.get('id')==1:
                 if 'error' in d: raise FormatError('Codex initialization failed')
                 send(dict(method='initialized'))
-                send(dict(id=2,method='account/rateLimits/read',params=dict(excludeResetCreditDetails=True)))
+                send(dict(id=2,method=method,params=params))
             if d.get('id')==2:
                 if 'error' in d: raise FormatError('Codex usage request failed')
-                return parse_codex(d.get('result'),time.time())
-    except (OSError,ValueError,queue.Empty): return unknown('codex','Codex CLI usage request failed, timed out, or format changed')
+                return d.get('result')
+    except (OSError,ValueError,queue.Empty): raise FormatError('Codex CLI request failed, timed out, or format changed') from None
     finally:
         if p:
             try: p.stdin.close()
@@ -102,7 +103,20 @@ def codex_usage(timeout=30):
                 try: p.wait(timeout=2)
                 except subprocess.TimeoutExpired: p.kill(); p.wait()
 
+def codex_usage(timeout=30):
+    try:
+        return parse_codex(codex_rpc('account/rateLimits/read',dict(excludeResetCreditDetails=True),timeout),time.time())
+    except FormatError as e:
+        return unknown('codex',str(e))
+
+
 def live_usage(home):
+    marker=pathlib.Path(__file__).parent/'cache/pace-reset-at'
+    def generation():
+        try: return float(marker.read_text(encoding='ascii'))
+        except FileNotFoundError: return 0
+        except (OSError,ValueError): return time.time()
+    started_generation=generation()
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=2) as pool:
         a=pool.submit(claude_usage); b=pool.submit(codex_usage)
@@ -113,6 +127,9 @@ def live_usage(home):
         history=json.loads(path.read_text()) if path.exists() else []
         if not isinstance(history,list):history=[]
     except (OSError,ValueError):history=[]
+    current_generation=generation()
+    if current_generation!=started_generation: return result
+    history=[x for x in history if isinstance(x,dict) and isinstance(x.get('t'),(int,float)) and x['t']>=current_generation]
     now=time.time(); additions=[]
     for provider in result:
         for w in provider['windows']:
@@ -130,6 +147,7 @@ def live_usage(home):
         import tempfile,os
         with tempfile.NamedTemporaryFile(mode='w',dir=path.parent,delete=False) as f:
             json.dump((history+additions)[-10000:],f); temp=f.name
-        os.replace(temp,path)
+        if generation()==started_generation: os.replace(temp,path)
+        else: os.unlink(temp)
     except OSError: pass
     return result

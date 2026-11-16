@@ -26,3 +26,53 @@ Both a Claude Code session (Bash) and a Codex session (PowerShell) successfully 
 ## Validation
 
 `python -m unittest -v` uses synthetic fixtures covering local snapshots, CLI usage parsing, private-field exclusion, invalid fields, missing resets, and changed formats.
+
+## Banked resets
+
+List inventory without redeeming anything:
+
+```powershell
+agent-usage --json resets claude
+agent-usage --json resets codex
+```
+
+Preview a specific reset (the default never redeems):
+
+```powershell
+agent-usage --json reset claude --kind weekly
+agent-usage --json reset claude --kind fable
+agent-usage --json reset codex --kind full
+```
+
+To actually spend a banked reset, add `--execute --request-id <UUID>`. In PowerShell:
+
+```powershell
+$requestId = [guid]::NewGuid().ToString()
+agent-usage --json reset claude --kind fable --execute --request-id $requestId
+```
+
+Generate one UUID per intended redemption. Keep it when retrying the same invocation: the local journal refuses to send it twice, even after a timeout. A fresh UUID permits a new attempt, which can spend another reset. Never generate a fresh ID simply because a response was lost. Inspect usage and banked inventory first. Reads, dry runs, and ordinary usage never send a redemption request. No command buys resets or usage credits.
+
+### Claude reset scope and authentication
+
+The implementation was verified against the request code embedded in the installed Claude Code 2.1.325 executable and live, read-only inventory/profile responses. Despite the public help article describing redemption through the apps, this installed CLI contains an internal `cedar_ember` reset protocol. The adapter uses these same endpoints on the fixed HTTPS origin `https://api.anthropic.com`:
+
+- `GET /api/oauth/usage?cedar_ember=1&skip_spend=1`: grants, scope, expiry, and current usability.
+- `GET /api/oauth/profile`: resolves the organization from the active bearer immediately before a claim; it does not use cached account identifiers.
+- `POST /api/organizations/{organization}/reset_rate_limits`: `program=cedar_ember`, the selected `grant_id`, and the caller's UUID as `request_id`.
+
+The existing access token is read from `~/.claude/.credentials.json` (or `CLAUDE_CONFIG_DIR`). Tokens and profile/organization identifiers stay in memory. No refresh token is used, saved, or copied. Expired credentials require refreshing through Claude Code. Redirects are refused so a bearer cannot be forwarded to another origin. HTTP errors are sanitized. These endpoints are internal and can change; missing or unfamiliar required fields fail closed.
+
+`weekly` selects grants explicitly clearing `seven_day`, including any additional windows the grant says it clears. `fable` requires `gives_back_weekly=true` and `seven_day_overage_included` without a full `seven_day` clear. It gives back the part of weekly usage spent on Fable; it does not erase other models' weekly usage. Five-hour effects are taken from the selected grant's explicit scope, not assumed. Expired, paused, or unusable grants cannot be redeemed. Among matching usable grants, the earliest expiry is selected. One type never falls back to the other. Unknown grant scopes are rejected. No percent-based estimate of the Fable refund is made.
+
+### Codex and verification
+
+Codex inventory comes from the existing app-server's `account/rateLimits/read` response. Redemption uses `account/rateLimitResetCredit/consume` with the UUID as `idempotencyKey`; the backend chooses the credit. `full` means the main allowances covered by the provider's banked reset, which can include a five-hour window on other plans. It does not request a purchased reset.
+
+A project-local exclusive lock prevents simultaneous reset commands through this installation. A crash can leave `cache/reset.lock`; inspect usage before removing that lock. `cache/reset-attempts/` records only provider, kind, timestamps, and sanitized outcome; the caller's UUID is its filename. No account or grant IDs or raw responses are persisted. All cache files are ignored by git. Keep this journal if moving the installation. Multiple independent checkouts do not share the lock or journal.
+
+Pacing history is invalidated before redemption, including when its outcome is uncertain. A reset generation marker prevents pre-reset observations from being used after concurrent usage queries. After an acknowledged response, the provider's usage is read again and returned as `usage_after`; it may lag or be unknown, and does not cause a second redemption. Never infer success solely from a percentage dropping.
+
+Live verification exercised inventory and dry runs for Claude weekly/Fable and Codex full. Thirty-two synthetic tests cover parsing, exact scope selection, rejected flags, expiry, redirects, duplicate attempts, concurrent locking, mocked claims, timeout handling, and post-reset usage. Real redemption was deliberately not exercised because it spends a banked reset irreversibly.
+
+Protocol references: [Claude reset semantics](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset), [Codex app-server](https://learn.chatgpt.com/docs/app-server).
