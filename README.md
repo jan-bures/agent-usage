@@ -84,3 +84,7 @@ Pacing history is invalidated before redemption, including when its outcome is u
 Live verification exercised inventory and dry runs for Claude weekly/Fable and Codex full. Thirty-two synthetic tests cover parsing, exact scope selection, rejected flags, expiry, redirects, duplicate attempts, concurrent locking, mocked claims, timeout handling, and post-reset usage. Real redemption was deliberately not exercised because it spends a banked reset irreversibly.
 
 Protocol references: [Claude reset semantics](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset), [Codex app-server](https://learn.chatgpt.com/docs/app-server).
+
+## License
+
+Licensed under the [MIT License](LICENSE).
