@@ -1,6 +1,7 @@
-import json,pathlib,tempfile,unittest
+import contextlib,io,json,pathlib,tempfile,unittest,urllib.error
+from email.message import Message
 from unittest.mock import patch,Mock
-import resets
+import agent_usage,resets
 ClaudeType=resets.Claude
 from agent_usage import FormatError
 
@@ -78,6 +79,27 @@ class ResetTests(unittest.TestCase):
  def test_redirect_blocked(self):
     self.assertIsNone(resets.NoRedirect().redirect_request(None,None,302,'',{},'https://example.invalid'))
 
+class ClaudeHTTPTests(unittest.TestCase):
+ def test_inventory_429_reports_only_safe_metadata_and_never_retries(self):
+    c=object.__new__(ClaudeType);c.token='synthetic-token';c.version='2.1.329';c.http=Mock()
+    for retry_after,seconds in [('120',120),('Fri, 20 Nov 2026 03:31:00 GMT',60),('synthetic-private-value',None),(None,None)]:
+      with self.subTest(seconds=seconds):
+        headers=Message();headers['Set-Cookie']='synthetic-cookie'
+        if retry_after is not None: headers['Retry-After']=retry_after
+        c.http.reset_mock()
+        c.http.open.side_effect=urllib.error.HTTPError('https://example.invalid',429,'synthetic-server-reason',headers,io.BytesIO(b'synthetic-private-body'))
+        output=io.StringIO()
+        with patch('resets.Claude',return_value=c),patch('resets.time.time',return_value=1795145400),patch('agent_usage.sys.argv',['agent-usage','resets','claude','--json']),contextlib.redirect_stdout(output):
+          with self.assertRaises(SystemExit) as exc: agent_usage.main()
+        self.assertEqual(exc.exception.code,1)
+        result=json.loads(output.getvalue())
+        self.assertEqual((result['provider'],result['outcome'],result['http_status']),('claude','error',429))
+        if seconds is None: self.assertNotIn('retry_after_seconds',result)
+        else: self.assertEqual(result['retry_after_seconds'],seconds)
+        self.assertNotIn('synthetic-',output.getvalue())
+        c.http.open.assert_called_once()
+        self.assertEqual(c.http.open.call_args.args[0].get_method(),'GET')
+
 class PaceGenerationTests(unittest.TestCase):
  def test_old_history_cannot_cross_reset(self):
     import cli_sources,time
@@ -86,7 +108,7 @@ class PaceGenerationTests(unittest.TestCase):
       (cache/'pace-reset-at').write_text(str(now-100))
       w=dict(window='weekly',window_minutes=10080,status='known',used_percent=10,reset_local='2099-01-01T00:00:00+00:00',pace='unknown')
       (cache/'observations.json').write_text(json.dumps([dict(key=['claude','weekly',w['reset_local']],t=now-200,used=5)]))
-      with patch('cli_sources.__file__',str(root/'cli_sources.py')),patch('cli_sources.claude_usage',return_value=dict(provider='claude',windows=[w])),patch('cli_sources.codex_usage',return_value=dict(provider='codex',windows=[])):
+      with patch('cli_sources.__file__',str(root/'cli_sources.py')),patch('cli_sources.claude_usage',return_value=dict(provider='claude',windows=[w])),patch('cli_sources.codex_usage',return_value=dict(provider='codex',windows=[])),patch('cli_sources.antigravity_usage',return_value=dict(provider='antigravity',windows=[])),patch('cli_sources.opencode_go_usage',return_value=dict(provider='opencode-go',windows=[])),patch('cli_sources.devin_usage',return_value=dict(provider='devin',windows=[])):
         result=cli_sources.live_usage(root)
       self.assertEqual(result[0]['windows'][0]['pace'],'unknown')
  def test_inflight_query_does_not_repopulate_history(self):
@@ -96,6 +118,6 @@ class PaceGenerationTests(unittest.TestCase):
       def usage():
         (cache/'pace-reset-at').write_text('123')
         return dict(provider='claude',windows=[])
-      with patch('cli_sources.__file__',str(root/'cli_sources.py')),patch('cli_sources.claude_usage',side_effect=usage),patch('cli_sources.codex_usage',return_value=dict(provider='codex',windows=[])):
+      with patch('cli_sources.__file__',str(root/'cli_sources.py')),patch('cli_sources.claude_usage',side_effect=usage),patch('cli_sources.codex_usage',return_value=dict(provider='codex',windows=[])),patch('cli_sources.antigravity_usage',return_value=dict(provider='antigravity',windows=[])),patch('cli_sources.opencode_go_usage',return_value=dict(provider='opencode-go',windows=[])),patch('cli_sources.devin_usage',return_value=dict(provider='devin',windows=[])):
         cli_sources.live_usage(root)
       self.assertFalse((cache/'observations.json').exists())

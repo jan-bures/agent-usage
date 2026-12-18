@@ -1,5 +1,6 @@
 """Explicit redemption of existing banked resets. Never buys credits."""
-import contextlib, datetime as dt, json, os, pathlib, subprocess, time, re, urllib.error, urllib.request, uuid
+import contextlib, datetime as dt, json, math, os, pathlib, subprocess, time, re, urllib.error, urllib.request, uuid
+from email.utils import parsedate_to_datetime
 from agent_usage import FormatError, local, number, stamp
 from cli_sources import codex_rpc, codex_usage, claude_usage
 ROOT=pathlib.Path(__file__).resolve().parent
@@ -16,6 +17,22 @@ def integer(value):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
+
+def retry_after_seconds(value):
+    if not isinstance(value,str) or len(value)>128: return None
+    value=value.strip()
+    if re.fullmatch(r'[0-9]{1,10}',value): return int(value)
+    try:
+        when=parsedate_to_datetime(value)
+        if when.tzinfo is None: when=when.replace(tzinfo=dt.timezone.utc)
+        return max(0,math.ceil(when.timestamp()-time.time()))
+    except (ValueError,TypeError,OverflowError,OSError): return None
+
+class ClaudeRateLimited(FormatError):
+    def __init__(self,headers):
+        self.retry_after_seconds=retry_after_seconds(headers.get('Retry-After') if headers is not None else None)
+        hint='no usable Retry-After; back off before checking again' if self.retry_after_seconds is None else f'Retry-After: {self.retry_after_seconds}s'
+        super().__init__(f'Claude request rate limited (HTTP 429); {hint}; no automatic retry')
 
 class Claude:
     def __init__(self):
@@ -43,7 +60,10 @@ class Claude:
             d=json.loads(data)
             if not isinstance(d,dict): raise ValueError()
             return d
-        except urllib.error.HTTPError as e: raise FormatError('Claude request rejected (HTTP '+str(e.code)+'); no automatic retry') from None
+        except urllib.error.HTTPError as e:
+            with e:
+                if e.code==429: raise ClaudeRateLimited(e.headers) from None
+                raise FormatError('Claude request rejected (HTTP '+str(e.code)+'); no automatic retry') from None
         except (OSError,ValueError): raise FormatError('Claude request failed or response changed; no automatic retry') from None
     def grants(self):
         return parse_grants(self.request('/api/oauth/usage?cedar_ember=1&skip_spend=1'))

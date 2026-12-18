@@ -61,6 +61,12 @@ def collect(home,now=None):
     codex=dict(provider='codex',status='known' if any(w['status']=='known' for w in windows) and not errors else 'unknown',windows=windows)
     if errors or not windows: codex['reason']='; '.join(errors) if errors else 'no supported local rate-limit snapshots'
     return [dict(provider='claude',status='unknown',reason='local quota rejection records contain no percentage; no supported local percentage source verified',windows=[]),codex]
+def format_percent(used):
+    if used==0: return '0'
+    if used==100: return '100'
+    if used<0.1: return '<0.1'
+    if used>99.9: return '99.9'
+    return f'{round(used,1):g}'
 def render(data):
     lines=[]
     for p in data:
@@ -68,7 +74,10 @@ def render(data):
         for w in p['windows']:
             prefix='  '+w.get('window',str(w['window_minutes'])+' min')+': '
             if w['status']=='unknown': lines.append(prefix+'unknown - '+w['reason']); continue
-            lines.append(prefix+str(w['used_percent'])+'% used; reset '+w['reset_local']+' (in '+str(dt.timedelta(seconds=w['remaining_seconds']))+'); pace '+w['pace']+('; exhaustion '+w['estimated_exhaustion_local'] if w.get('estimated_exhaustion_local') else '')+('; '+w['pace_reason'] if w.get('pace_reason') else '')+'; observed '+w['observed_at'])
+            reset = 'unknown'
+            if w['reset_local'] is not None:
+                reset = w['reset_local']+' (in '+str(dt.timedelta(seconds=w['remaining_seconds']))+')'
+            lines.append(prefix+format_percent(w['used_percent'])+'% used; reset '+reset+'; pace '+w['pace']+('; exhaustion '+w['estimated_exhaustion_local'] if w.get('estimated_exhaustion_local') else '')+('; '+w['pace_reason'] if w.get('pace_reason') else '')+'; observed '+w['observed_at'])
     return '\n'.join(lines)
 def main():
     p=argparse.ArgumentParser(description='Subscription usage and explicit banked reset redemption')
@@ -86,9 +95,12 @@ def main():
         if not a.provider: p.error('a provider is required')
         if a.command=='reset' and not a.kind: p.error('--kind weekly, fable, or full is required')
         if a.command=='resets' and (a.execute or a.kind or a.request_id): p.error('resets only lists inventory')
-        from resets import inventory,redeem
+        from resets import ClaudeRateLimited,inventory,redeem
         try:
             data=inventory(a.provider) if a.command=='resets' else redeem(a.provider,a.kind,a.execute,a.request_id)
+        except ClaudeRateLimited as e:
+            data=dict(provider='claude',outcome='error',reason=str(e),http_status=429)
+            if e.retry_after_seconds is not None: data['retry_after_seconds']=e.retry_after_seconds
         except (FormatError,OSError) as e:
             data=dict(provider=a.provider,outcome='error',reason=str(e) if isinstance(e,FormatError) else 'local reset state could not be read or written; inspect usage before retrying')
         print(json.dumps(data,indent=2) if a.json else '\n'.join(k+': '+(json.dumps(v) if isinstance(v,(list,dict)) else str(v)) for k,v in data.items()))
